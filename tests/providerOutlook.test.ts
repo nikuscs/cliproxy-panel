@@ -197,3 +197,30 @@ describe('subscription labels', () => {
     expect(accountSubscription(t, seat).plan).toBeFalsy();
   });
 });
+
+describe('plan-weighted provider outlook', () => {
+  test('a Pro 100 seat counts five times a Team seat', () => {
+    const team = entry('a');
+    const pro = entry('b');
+    const [provider] = build(
+      {
+        a: { ...windows(weekly(100, 48)), planType: 'team' },
+        b: { ...windows(weekly(0, 48)), planType: 'prolite' },
+      },
+      [team, pro]
+    );
+    // Unweighted this would read 50%. Five sixths of the capacity is empty.
+    expect(provider.pool?.remaining).toBeCloseTo(100 / 6);
+    expect(provider.pool?.weighted).toBe(true);
+    expect(provider.accounts.find((a) => a.entry === pro)?.weight).toBe(5);
+  });
+  test('unknown plans count once and stay marked unknown', () => {
+    const [provider] = build({
+      a: { ...windows(weekly(80, 48)), planType: 'mystery' },
+      b: windows(weekly(40, 48)),
+    });
+    expect(provider.pool?.remaining).toBe(60);
+    expect(provider.pool?.weighted).toBe(false);
+    expect(provider.accounts.every((a) => a.weight === null)).toBe(true);
+  });
+});

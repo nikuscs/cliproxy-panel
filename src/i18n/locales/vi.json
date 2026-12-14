@@ -1696,7 +1696,7 @@
     "pool_now_none": "Với tốc độ hiện tại, không có hạn mức nào bị bỏ phí trước khi đặt lại.",
     "pool_now_item": "nếu không {{unused}} sẽ bị bỏ phí lúc {{time}}",
     "pool_now_title": "Dùng ngay",
-    "pool_note": "Chiều cao thanh là phần còn lại. Thanh dốc theo tốc độ hiện tại đến lúc đặt lại. Mỗi tài khoản có dữ liệu có trọng số như nhau.",
+    "pool_note": "Chiều cao thanh là phần còn lại. Thanh dốc theo tốc độ hiện tại đến lúc đặt lại. Tổng theo nhà cung cấp được tính theo quy mô gói, ví dụ Pro 100 bằng 5× Team. Gói không rõ tính là 1×.",
     "glance_accounts_count": "{{count}} tài khoản"
   },
   "plugin_management": {

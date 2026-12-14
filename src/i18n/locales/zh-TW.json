@@ -1766,7 +1766,7 @@
     "pool_now_none": "按目前用量，重設前不會有額度作廢。",
     "pool_now_item": "否則 {{unused}} 將在 {{time}} 作廢",
     "pool_now_title": "立即使用",
-    "pool_note": "長條高度表示剩餘額度，並按目前用量下降至重設。每個有資料的帳號權重相同。",
+    "pool_note": "長條高度表示剩餘額度，並按目前用量下降至重設。供應商總量按方案大小加權，例如 Pro 100 計為 Team 的 5 倍。未知方案按 1 倍計算。",
     "glance_accounts_count": "{{count}} 個帳號"
   },
   "plugin_management": {

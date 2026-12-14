@@ -1738,7 +1738,7 @@
     "pool_now_none": "按当前用量，重置前不会有额度作废。",
     "pool_now_item": "否则 {{unused}} 将在 {{time}} 作废",
     "pool_now_title": "立即使用",
-    "pool_note": "条形高度表示剩余额度，并按当前用量下降至重置。每个有数据的账号权重相同。",
+    "pool_note": "条形高度表示剩余额度，并按当前用量下降至重置。提供商总量按套餐大小加权，例如 Pro 100 计为 Team 的 5 倍。未知套餐按 1 倍计算。",
     "glance_accounts_count": "{{count}} 个账号"
   },
   "plugin_management": {

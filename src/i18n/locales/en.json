@@ -1740,7 +1740,7 @@
     "pool_now_none": "At your current pace nothing goes unused before its reset.",
     "pool_now_item": "otherwise {{unused}} goes unused at {{time}}",
     "pool_now_title": "Use now",
-    "pool_note": "Bar height is what is left. It slopes at your current pace until the reset. Each reporting account counts equally.",
+    "pool_note": "Bar height is what is left. It slopes at your current pace until the reset. Provider totals are weighted by plan size, e.g. Pro 100 counts 5× Team. Unknown plans count 1×.",
     "glance_accounts_count": "{{count}} accounts"
   },
   "plugin_management": {

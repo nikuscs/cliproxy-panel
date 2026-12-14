@@ -332,7 +332,12 @@ function AccountRow({
       >
         <span className={styles.account}>
           <b title={shown}>{shown}</b>
-          {plan && <small title={plan}>{plan}</small>}
+          {plan && (
+            <small title={plan}>
+              {plan}
+              {a.weight !== null && a.weight !== 1 && ' · ' + a.weight + '×'}
+            </small>
+          )}
         </span>
         <Lane account={a} scale={scale} top={top} label={laneLabel} />
         <IconChevronDown className={styles.chevron} size={14} aria-hidden="true" />

@@ -3,6 +3,7 @@ import { getQuotaCacheKey } from '@/utils/quota/identity';
 import { HOUR_MS } from '@/utils/time/durations';
 import type { SnapshotsFor } from '../hooks/useQuotaHistory';
 import type { QuotaFileEntry } from '../logic';
+import { planWeight } from '../planLabels';
 import { buildTimelineLane } from '../quotaTimelineModel';
 import { windowBurn } from './burnRate';
 import { projectQuota, type LiveReading, type ChartPoint } from './forecastModel';
@@ -16,7 +17,8 @@ function outlookWindow(
   credentialId: string,
   snapshotsFor: SnapshotsFor,
   nowMs: number,
-  lookbackMs: number
+  lookbackMs: number,
+  weight: number
 ) {
   if (!raw) return null;
   const meter = meterAsOf(raw, nowMs);
@@ -33,6 +35,7 @@ function outlookWindow(
     periodHours: meter.periodHours,
     ratePerHour,
     averagePerHour,
+    weight,
   };
   return {
     reading,
@@ -81,6 +84,9 @@ function accountOutlook(
 ) {
   const id = getQuotaCacheKey(entry.file);
   const meters = readQuotaMeters(entry.type, quota);
+  // Unknown plans count as the provider's base plan.
+  const knownWeight = planWeight(entry, quota);
+  const weight = knownWeight ?? 1;
   // Review and model-specific limits can also last seven days. They do not
   // describe the whole account, even when the account window is absent.
   const primary =
@@ -92,10 +98,11 @@ function accountOutlook(
     id,
     snapshotsFor,
     nowMs,
-    lookbackMs
+    lookbackMs,
+    weight
   );
   const short = shortMeter(entry, meters, quota);
-  const session = outlookWindow(short, id, snapshotsFor, nowMs, lookbackMs);
+  const session = outlookWindow(short, id, snapshotsFor, nowMs, lookbackMs, weight);
   const windows = [session, weekly].filter((w): w is OutlookWindow => w !== null);
   const empty = windows.some((w) => w.reading.remaining <= 0);
   const blocked =
@@ -111,6 +118,7 @@ function accountOutlook(
     id,
     number: String(index + 1).padStart(2, '0'),
     entry,
+    weight: knownWeight,
     weekly,
     session,
     ready,
@@ -143,7 +151,10 @@ function valueAt(points: ChartPoint[], time: number) {
 function poolForecast(accounts: OutlookAccount[], window: ForecastWindow, nowMs: number) {
   const live = accounts.flatMap((account) => account[window]?.reading ?? []);
   if (!live.length) return null;
-  const remaining = live.reduce((sum, item) => sum + item.remaining, 0) / live.length;
+  // Bigger plans hold more: a Pro 100 seat counts five times a Team seat.
+  const capacity = live.reduce((sum, item) => sum + (item.weight ?? 1), 0);
+  const remaining =
+    live.reduce((sum, item) => sum + item.remaining * (item.weight ?? 1), 0) / capacity;
   const first = Math.min(
     ...live.filter((w) => w.remaining < 100).map((w) => w.resetAtMs ?? Infinity)
   );
@@ -156,7 +167,12 @@ function poolForecast(accounts: OutlookAccount[], window: ForecastWindow, nowMs:
         }),
       }
     : null;
-  const base = { remaining, count: live.length, reset };
+  const base = {
+    remaining,
+    count: live.length,
+    weighted: live.some((w) => (w.weight ?? 1) !== 1),
+    reset,
+  };
   // A missing reading is not zero, and an unknown pace is not idle.
   if (live.some((item) => item.ratePerHour === null || item.resetAtMs === null)) {
     return { ...base, forecast: null };
@@ -165,9 +181,9 @@ function poolForecast(accounts: OutlookAccount[], window: ForecastWindow, nowMs:
   const endMs = nowMs + OUTLOOK_HOURS * HOUR_MS;
   const horizon = first <= nowMs + WEEK_HOURS * HOUR_MS ? Math.max(endMs, first) : endMs;
   const { points } = projectQuota(live, rate, nowMs, horizon);
-  const percentAt = (time: number) => valueAt(points, time) / live.length;
+  const percentAt = (time: number) => valueAt(points, time) / capacity;
   const next = reset && first <= horizon ? { ...reset, percent: percentAt(first) } : null;
-  const chart = points.filter((p) => p.t <= endMs).map((p) => ({ t: p.t, v: p.v / live.length }));
+  const chart = points.filter((p) => p.t <= endMs).map((p) => ({ t: p.t, v: p.v / capacity }));
   if (chart[chart.length - 1].t < endMs) chart.push({ t: endMs, v: percentAt(endMs) });
   return {
     ...base,

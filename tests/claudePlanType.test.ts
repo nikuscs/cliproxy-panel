@@ -33,6 +33,19 @@ describe('Claude plan type', () => {
     expect(resolveClaudePlanType({ account })).toBe(expected);
   });
 
+  test.each([
+    ['default_claude_max_5x', 'plan_max5'],
+    ['default_claude_max_20x', 'plan_max20'],
+    ['something_else', 'plan_max'],
+  ] as const)('reads the Max size from rate limit tier %s', (tier, expected) => {
+    expect(
+      resolveClaudePlanType({
+        account: { has_claude_max: true },
+        organization: { rate_limit_tier: tier },
+      })
+    ).toBe(expected);
+  });
+
   test.each(['inactive', 'canceled', undefined])(
     'does not label a Team organization with status %s as active Team',
     (subscriptionStatus) => {

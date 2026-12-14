@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 import type {
+  AntigravityQuotaState,
   AntigravityQuotaSubscription,
   ClaudeQuotaState,
   CodexQuotaState,
@@ -95,4 +96,40 @@ export function accountSubscription(t: TFunction, entry: QuotaFileEntry, quota?:
     }
   }
   return { plan, endsAt };
+}
+
+/**
+ * Allowance of a plan relative to the provider's base plan (Plus/Team, Pro).
+ * Published multipliers only: Codex Pro 100 and Business Premium 5x, Pro 200
+ * 20x; Claude Max 5x/20x; Google AI Ultra 5x/20x of Pro. Null when unknown.
+ */
+const PLAN_WEIGHTS: Partial<Record<QuotaFileEntry['type'], Record<string, number>>> = {
+  codex: {
+    plus: 1,
+    team: 1,
+    business: 1,
+    prolite: 5,
+    'pro-lite': 5,
+    pro_lite: 5,
+    self_serve_business_prolite: 5,
+    pro: 20,
+  },
+  claude: { plan_pro: 1, plan_team: 1, plan_max5: 5, plan_max20: 20 },
+  antigravity: { pro: 1, 'ultra-lite': 5, ultra: 20 },
+};
+
+export function planWeight(entry: QuotaFileEntry, quota?: unknown): number | null {
+  const table = PLAN_WEIGHTS[entry.type];
+  if (!table) return null;
+  let plan: string | null | undefined;
+  if (entry.type === 'codex') {
+    plan = normalizePlanType(
+      (quota as CodexQuotaState | undefined)?.planType ?? resolveCodexPlanType(entry.file)
+    );
+  } else if (entry.type === 'claude') {
+    plan = (quota as ClaudeQuotaState | undefined)?.planType;
+  } else {
+    plan = (quota as AntigravityQuotaState | undefined)?.subscription?.plan;
+  }
+  return plan ? (table[plan] ?? null) : null;
 }

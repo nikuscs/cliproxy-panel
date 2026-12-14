@@ -36,6 +36,8 @@ export interface LiveReading {
   ratePerHour: number | null;
   /** The window's own average since it opened (the dotted reference line). */
   averagePerHour: number | null;
+  /** Allowance relative to the other accounts (plan size). Default 1. */
+  weight?: number;
 }
 
 /** Where the provider drain rate comes from. */
@@ -348,7 +350,8 @@ export function projectQuota(
         ? ((reading.ratePerHour ?? 0) / rateTotal) * drainPerHour
         : drainPerHour / live.length) / HOUR_MS,
   }));
-  const sum = () => credentials.reduce((total, item) => total + item.remaining, 0);
+  const sum = () =>
+    credentials.reduce((total, item) => total + item.remaining * (item.weight ?? 1), 0);
   const points: ChartPoint[] = [{ t: nowMs, v: sum() }];
   const resets: ResetEvent[] = [];
 
@@ -369,7 +372,10 @@ export function projectQuota(
 
     const resetting = credentials.filter((item) => item.resetAtMs === t);
     if (resetting.length > 0) {
-      const gain = resetting.reduce((total, item) => total + (100 - item.remaining), 0);
+      const gain = resetting.reduce(
+        (total, item) => total + (100 - item.remaining) * (item.weight ?? 1),
+        0
+      );
       resetting.forEach((item) => {
         item.remaining = 100;
         item.resetAtMs = item.periodHours ? t + item.periodHours * HOUR_MS : null;
