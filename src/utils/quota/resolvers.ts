@@ -62,45 +62,18 @@ export function resolveCodexChatgptAccountId(file: AuthFileItem): string | null 
 }
 
 export function resolveCodexPlanType(file: AuthFileItem): string | null {
-  const metadata =
-    file && typeof file.metadata === 'object' && file.metadata !== null
-      ? (file.metadata as Record<string, unknown>)
-      : null;
-  const attributes =
-    file && typeof file.attributes === 'object' && file.attributes !== null
-      ? (file.attributes as Record<string, unknown>)
-      : null;
-  const idToken =
-    file && typeof file.id_token === 'object' && file.id_token !== null
-      ? (file.id_token as Record<string, unknown>)
-      : null;
-  const metadataIdToken =
-    metadata && typeof metadata.id_token === 'object' && metadata.id_token !== null
-      ? (metadata.id_token as Record<string, unknown>)
-      : null;
-  const candidates = [
-    file.plan_type,
-    file.planType,
-    file['plan_type'],
-    file['planType'],
-    file.id_token,
-    idToken?.plan_type,
-    idToken?.planType,
-    metadata?.plan_type,
-    metadata?.planType,
-    metadata?.id_token,
-    metadataIdToken?.plan_type,
-    metadataIdToken?.planType,
-    attributes?.plan_type,
-    attributes?.planType,
-    attributes?.id_token,
-  ];
-
-  for (const candidate of candidates) {
-    const planType = normalizePlanType(candidate);
-    if (planType) return planType;
+  // An ID token may carry a plan claim. Never treat the raw token as a plan.
+  for (const source of [file, toRecord(file.metadata), toRecord(file.attributes)]) {
+    if (!source) continue;
+    const direct = normalizePlanType(source.plan_type) ?? normalizePlanType(source.planType);
+    if (direct) return direct;
+    const claims = resolveCodexAuthInfo(source.id_token);
+    const plan =
+      normalizePlanType(claims?.plan_type) ??
+      normalizePlanType(claims?.planType) ??
+      normalizePlanType(claims?.chatgpt_plan_type);
+    if (plan) return plan;
   }
-
   return null;
 }
 

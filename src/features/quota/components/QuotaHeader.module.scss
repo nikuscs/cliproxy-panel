@@ -247,3 +247,45 @@
     animation: none;
   }
 }
+
+.eye {
+  display: none;
+}
+@media (max-width: 1023px) {
+  .header[data-overview] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    .title {
+      font-size: clamp(18px, 4.8vw, 23px);
+      overflow-wrap: anywhere;
+    }
+    .meta {
+      font-family: inherit;
+      font-size: 12px;
+      gap: 2px 5px;
+      letter-spacing: 0;
+    }
+    .meta::before {
+      display: none;
+    }
+    .actions {
+      gap: 6px;
+    }
+    .primaryAction,
+    .secondaryAction {
+      height: 40px;
+      width: 40px;
+      padding: 0;
+      justify-content: center;
+      border-radius: 12px;
+      span {
+        display: none;
+      }
+    }
+    .eye {
+      display: block;
+    }
+  }
+}

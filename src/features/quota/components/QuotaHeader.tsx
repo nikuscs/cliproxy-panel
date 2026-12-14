@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { IconRefreshCw } from '@/components/ui/icons';
+import { IconEye, IconEyeOff, IconRefreshCw } from '@/components/ui/icons';
 import { useCountUp } from '@/hooks/motion';
 import { QUOTA_DISPLAY_MODES, type QuotaDisplayMode } from '../meterDisplay';
 import styles from './QuotaHeader.module.scss';
@@ -44,8 +44,12 @@ export function QuotaHeader(props: QuotaHeaderProps) {
   // 批量结果陆续落地时，「已加载」是页面上唯一滚动的数字
   const displayLoadedCount = useCountUp(loadedCount);
 
+  const privacyLabel = t(
+    showEmails ? 'quota_management.hide_emails' : 'quota_management.show_emails'
+  );
+  const refreshLabel = t('quota_management.refresh_all_credentials');
   return (
-    <header className={styles.header}>
+    <header className={styles.header} data-overview={!showDisplayMode || undefined}>
       <div className={styles.copy}>
         <h1 className={styles.title} data-reveal>
           {t('quota_management.title')}
@@ -96,18 +100,27 @@ export function QuotaHeader(props: QuotaHeaderProps) {
           type="button"
           className={styles.secondaryAction}
           onClick={onToggleEmails}
+          title={privacyLabel}
+          aria-label={privacyLabel}
           aria-pressed={showEmails}
         >
-          {t(showEmails ? 'quota_management.hide_emails' : 'quota_management.show_emails')}
+          {showEmails ? (
+            <IconEyeOff className={styles.eye} size={16} />
+          ) : (
+            <IconEye className={styles.eye} size={16} />
+          )}
+          <span>{privacyLabel}</span>
         </button>
         <button
           type="button"
           className={styles.primaryAction}
           onClick={onRefreshAll}
+          aria-label={refreshLabel}
+          title={refreshLabel}
           disabled={disableControls || refreshing}
         >
           <IconRefreshCw size={14} className={refreshing ? styles.spinning : undefined} />
-          {t('quota_management.refresh_all_credentials')}
+          <span>{refreshLabel}</span>
         </button>
       </div>
     </header>

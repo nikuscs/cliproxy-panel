@@ -29,6 +29,7 @@ import { QuotaCard } from './components/QuotaCard';
 import { QuotaTimeline } from './components/QuotaTimeline';
 import { QuotaForecast } from './components/QuotaForecast';
 import { QuotaLedger } from './components/QuotaLedger';
+import { ProviderOverview } from './components/ProviderOverview';
 import { QuotaGlance } from './components/QuotaGlance';
 import { buildQuotaGlance } from './glanceModel';
 import {
@@ -127,7 +128,7 @@ export function QuotaPage() {
 
   const disableControls = connectionStatus !== 'connected';
 
-  // Compact layout: summary first, the full account list one tap away.
+  // The same provider overview leads into the detailed account tools on every screen.
   const compact = useMediaQuery(COMPACT_QUERY);
   const [accountsOpen, setAccountsOpen] = useState(false);
 
@@ -275,7 +276,7 @@ export function QuotaPage() {
 
   // With no credentials there is nothing to summarise: show the empty state.
   const noCredentials = !loading && filesGeneration === sessionGeneration && entries.length === 0;
-  const showGlance = compact && !noCredentials;
+  const showGlance = !noCredentials;
   const showAccounts = !showGlance || accountsOpen;
 
   // Tabs for providers with credentials only. Until this session's list has
@@ -501,12 +502,12 @@ export function QuotaPage() {
         disableControls
       )
     ) {
-      void loadQuota(pageItems, { keepExisting: true });
+      void loadQuota(entries, { keepExisting: true });
     }
-  }, [disableControls, error, filesGeneration, loading, loadQuota, pageItems, sessionGeneration]);
+  }, [disableControls, error, filesGeneration, loading, loadQuota, entries, sessionGeneration]);
 
-  // Page entry: once per session, refresh in the background whatever on this
-  // page is missing or older than QUOTA_STALE_MS. Cached rows stay on screen
+  // Page entry: once per session, refresh in the background all accounts with data
+  // missing or older than QUOTA_STALE_MS. Cached rows stay on screen
   // and update in place. Retried if another batch (Devin auto-load) holds the
   // loader.
   const autoRefreshedRef = useRef<number | null>(null);
@@ -517,7 +518,7 @@ export function QuotaPage() {
     }
     autoRefreshedRef.current = sessionGeneration;
     const now = Date.now();
-    const stale = pageItems.filter((entry) => {
+    const stale = entries.filter((entry) => {
       const quota = getQuota(entry);
       if (quota?.status === 'loading') return false;
       const observedAt = quotaObservedAt(quota);
@@ -535,7 +536,7 @@ export function QuotaPage() {
     hydrated,
     loadQuota,
     loading,
-    pageItems,
+    entries,
     sessionGeneration,
   ]);
 
@@ -552,8 +553,8 @@ export function QuotaPage() {
   const canUseActions = !disableControls && !loading && filesGeneration === sessionGeneration;
 
   const glance = useMemo(
-    () => (showGlance ? buildQuotaGlance(entries, getQuota, clockNow) : null),
-    [showGlance, entries, getQuota, clockNow]
+    () => (compact && accountsOpen ? buildQuotaGlance(entries, getQuota, clockNow) : null),
+    [compact, accountsOpen, entries, getQuota, clockNow]
   );
 
   /* ---------- 首屏卡片一次性级联入场 ----------
@@ -604,49 +605,64 @@ export function QuotaPage() {
             {/* 提供商导航与搜索工具栏分层，避免不同控件争夺视觉焦点。 */}
             {showGlance && (
               <>
-                {loading || !hydrated || !glance ? (
+                {!filesReady || (!hydrated && !entries.length) ? (
                   <div className={styles.forecasts} aria-busy="true">
                     <Skeleton height={168} rounded={14} />
                     <Skeleton height={240} rounded={14} />
                   </div>
                 ) : (
-                  <QuotaGlance
-                    glance={glance}
-                    nowMs={clockNow}
-                    resolvedTheme={resolvedTheme}
-                    quotaFor={getQuota}
-                    canUseActions={canUseActions}
-                    resettingQuotaName={resettingQuotaName}
-                    onRefresh={(entry) => void refreshQuota(entry.file, QUOTA_ADAPTERS[entry.type])}
-                    onReset={(entry) => resetQuota(entry.file, QUOTA_ADAPTERS[entry.type])}
-                    footer={
-                      <button
-                        type="button"
-                        className={styles.accountsToggle}
-                        aria-expanded={accountsOpen}
-                        aria-controls="quota-accounts"
-                        onClick={() => setAccountsOpen((open) => !open)}
-                      >
-                        <span className={styles.accountsToggleText}>
-                          <span className={styles.accountsToggleTitle}>
-                            {accountsOpen
-                              ? t('quota_management.glance_hide_accounts')
-                              : t('quota_management.glance_all_accounts', {
-                                  count: entries.length,
-                                })}
-                          </span>
-                          <span className={styles.accountsToggleHint}>
-                            {t('quota_management.glance_all_accounts_hint')}
-                          </span>
+                  <>
+                    <ProviderOverview
+                      key={sessionGeneration}
+                      canRefresh={canUseActions && !batchLoading}
+                      onRefresh={(entry) =>
+                        void refreshQuota(entry.file, QUOTA_ADAPTERS[entry.type])
+                      }
+                      entries={entries}
+                      quotaFor={getQuota}
+                      nowMs={clockNow}
+                      resolvedTheme={resolvedTheme}
+                      snapshotsFor={snapshotsFor}
+                      lookbackMs={preferences.forecastLookbackHours * HOUR_MS}
+                    />
+                    <button
+                      type="button"
+                      className={styles.accountsToggle}
+                      aria-expanded={accountsOpen}
+                      aria-controls="quota-accounts"
+                      onClick={() => setAccountsOpen((open) => !open)}
+                    >
+                      <span className={styles.accountsToggleText}>
+                        <span className={styles.accountsToggleTitle}>
+                          {accountsOpen
+                            ? t('quota_management.pool_hide_tools')
+                            : t('quota_management.pool_tools')}
                         </span>
-                        <IconChevronDown
-                          size={16}
-                          aria-hidden="true"
-                          className={accountsOpen ? styles.chevronOpen : styles.chevron}
-                        />
-                      </button>
-                    }
-                  />
+                        <span className={styles.accountsToggleHint}>
+                          {t('quota_management.glance_all_accounts_hint')}
+                        </span>
+                      </span>
+                      <IconChevronDown
+                        size={16}
+                        aria-hidden="true"
+                        className={accountsOpen ? styles.chevronOpen : styles.chevron}
+                      />
+                    </button>
+                    {glance && (
+                      <QuotaGlance
+                        glance={glance}
+                        nowMs={clockNow}
+                        resolvedTheme={resolvedTheme}
+                        quotaFor={getQuota}
+                        canUseActions={canUseActions}
+                        resettingQuotaName={resettingQuotaName}
+                        onRefresh={(entry) =>
+                          void refreshQuota(entry.file, QUOTA_ADAPTERS[entry.type])
+                        }
+                        onReset={(entry) => resetQuota(entry.file, QUOTA_ADAPTERS[entry.type])}
+                      />
+                    )}
+                  </>
                 )}
               </>
             )}
@@ -664,44 +680,53 @@ export function QuotaPage() {
             )}
 
             {/* A placeholder until cached quota and recorded history are both in. */}
-            {!compact && !loading && (!hydrated || !historyLoaded) && forecastGroups.length > 0 && (
-              <div className={styles.forecasts} aria-busy="true">
-                {forecastGroups.map((group) => (
-                  <Skeleton
-                    key={group.provider}
-                    height={
-                      tab === 'all' ? ALL_TAB_CHART_HEIGHT + 40 : PROVIDER_TAB_CHART_HEIGHT + 150
-                    }
-                    rounded={14}
-                  />
-                ))}
-              </div>
-            )}
+            {showAccounts &&
+              !compact &&
+              !loading &&
+              (!hydrated || !historyLoaded) &&
+              forecastGroups.length > 0 && (
+                <div className={styles.forecasts} aria-busy="true">
+                  {forecastGroups.map((group) => (
+                    <Skeleton
+                      key={group.provider}
+                      height={
+                        tab === 'all' ? ALL_TAB_CHART_HEIGHT + 40 : PROVIDER_TAB_CHART_HEIGHT + 150
+                      }
+                      rounded={14}
+                    />
+                  ))}
+                </div>
+              )}
 
-            {!compact && !loading && hydrated && historyLoaded && forecastGroups.length > 0 && (
-              <div className={styles.forecasts}>
-                {forecastGroups.map((group) => (
-                  <QuotaForecast
-                    key={group.provider}
-                    provider={group.provider}
-                    entries={group.entries}
-                    quotaFor={getQuota}
-                    history={historyFor(group.provider)}
-                    snapshotsFor={snapshotsFor}
-                    nowMs={clockNow}
-                    resolvedTheme={resolvedTheme}
-                    layout={tab === 'all' ? 'split' : 'stacked'}
-                    chartHeight={tab === 'all' ? ALL_TAB_CHART_HEIGHT : PROVIDER_TAB_CHART_HEIGHT}
-                    lookbackHours={preferences.forecastLookbackHours}
-                    collapsed={preferences.collapsedForecasts.includes(group.provider)}
-                    onLookbackHoursChange={(forecastLookbackHours) =>
-                      updatePreferences({ forecastLookbackHours })
-                    }
-                    onCollapsedChange={(collapsed) => toggleForecast(group.provider, collapsed)}
-                  />
-                ))}
-              </div>
-            )}
+            {showAccounts &&
+              !compact &&
+              !loading &&
+              hydrated &&
+              historyLoaded &&
+              forecastGroups.length > 0 && (
+                <div className={styles.forecasts}>
+                  {forecastGroups.map((group) => (
+                    <QuotaForecast
+                      key={group.provider}
+                      provider={group.provider}
+                      entries={group.entries}
+                      quotaFor={getQuota}
+                      history={historyFor(group.provider)}
+                      snapshotsFor={snapshotsFor}
+                      nowMs={clockNow}
+                      resolvedTheme={resolvedTheme}
+                      layout={tab === 'all' ? 'split' : 'stacked'}
+                      chartHeight={tab === 'all' ? ALL_TAB_CHART_HEIGHT : PROVIDER_TAB_CHART_HEIGHT}
+                      lookbackHours={preferences.forecastLookbackHours}
+                      collapsed={preferences.collapsedForecasts.includes(group.provider)}
+                      onLookbackHoursChange={(forecastLookbackHours) =>
+                        updatePreferences({ forecastLookbackHours })
+                      }
+                      onCollapsedChange={(collapsed) => toggleForecast(group.provider, collapsed)}
+                    />
+                  ))}
+                </div>
+              )}
 
             {error && (
               <div className={styles.errorBanner} role="alert">

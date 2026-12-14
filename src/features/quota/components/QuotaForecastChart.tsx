@@ -18,7 +18,7 @@ import type { ChartPoint } from '../forecast/forecastModel';
 import { formatOutlookTime, resolveLocale } from '../display';
 import styles from './QuotaForecast.module.scss';
 
-const PAD = { top: 10, right: 8, bottom: 22, left: 44 };
+const DEFAULT_PAD = { top: 10, right: 8, bottom: 22, left: 44 };
 const TICK_STEPS = [1, 3, 6, 12, 24, 48].map((hours) => hours * HOUR_MS);
 const MAX_X_TICKS = 6;
 
@@ -42,6 +42,8 @@ export interface QuotaForecastChartProps {
   formatValue: (value: number) => string;
   /** Fewer gridlines for short charts. */
   compact?: boolean;
+  /** Forward-only chart with labelled refill steps. */
+  outlook?: boolean;
   /**
    * A flat reference value (the window-average drain), drawn as a muted
    * dashed line across the chart with its label, never as measured data.
@@ -95,8 +97,9 @@ function valueAt(points: ChartPoint[], t: number): number | null {
 }
 
 export function QuotaForecastChart(props: QuotaForecastChartProps) {
-  const { height, startMs, endMs, nowMs, yMax, history, projection, accent, label, formatValue } =
-    props;
+  const { startMs, endMs, nowMs, yMax, history, projection, accent, label, formatValue } = props;
+  const outlook = props.outlook === true;
+  const PAD = outlook ? { top: 23, right: 18, bottom: 25, left: 20 } : DEFAULT_PAD;
   const compact = props.compact === true;
   const reference = props.reference ?? null;
   const note = props.note ?? null;
@@ -104,6 +107,7 @@ export function QuotaForecastChart(props: QuotaForecastChartProps) {
   const { i18n, t } = useTranslation();
   const gradientId = useId();
   const { ref, width } = useWidth();
+  const height = outlook && width < 420 ? 108 : props.height;
   const [hoverMs, setHoverMs] = useState<number | null>(null);
 
   const plotWidth = Math.max(0, width - PAD.left - PAD.right);
@@ -126,6 +130,18 @@ export function QuotaForecastChart(props: QuotaForecastChartProps) {
   const yTicks = (compact ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1]).map(
     (fraction) => fraction * yMax
   );
+  const steps = outlook
+    ? projected.filter(
+        (point, index) =>
+          !index || (point.t === projected[index - 1].t && point.v > projected[index - 1].v)
+      )
+    : [];
+  // Keep neighbouring labels apart, even when many accounts refill together.
+  const labels = steps.reduce<ChartPoint[]>((accepted, point) => {
+    const previous = accepted[accepted.length - 1];
+    if (!previous || x(point.t) - x(previous.t) > 40) accepted.push(point);
+    return accepted;
+  }, []);
   const nowX = x(nowMs);
   // A past-only chart (drain) ends at now: keep its label and note inside the plot.
   const nowAtEdge = nowMs >= endMs;
@@ -139,7 +155,7 @@ export function QuotaForecastChart(props: QuotaForecastChartProps) {
   const hoverValue =
     hoverMs === null
       ? null
-      : hoverMs <= nowMs
+      : !outlook && hoverMs <= nowMs
         ? (historySegments.map((segment) => valueAt(segment, hoverMs)).find((v) => v !== null) ??
           null)
         : valueAt(projected, hoverMs);
@@ -176,37 +192,65 @@ export function QuotaForecastChart(props: QuotaForecastChartProps) {
             </linearGradient>
           </defs>
 
-          {yTicks.map((value, index) => (
-            <g key={index}>
-              <line
-                className={index === 0 ? styles.baseLine : styles.gridLine}
-                x1={PAD.left}
-                x2={width - PAD.right}
-                y1={y(value)}
-                y2={y(value)}
-              />
+          {outlook &&
+            Array.from({ length: 6 }, (_, i) => {
+              const ms = startMs + ((endMs - startMs) * i) / 5;
+              if (plotWidth < 260 && (i === 2 || i === 3)) return null;
+              return (
+                <g key={i}>
+                  <line
+                    className={styles.gridLine}
+                    strokeDasharray="3 4"
+                    x1={x(ms)}
+                    x2={x(ms)}
+                    y1={PAD.top}
+                    y2={baseline}
+                  />
+                  <text className={styles.axisLabel} x={x(ms)} y={height - 5} textAnchor="middle">
+                    {i === 0
+                      ? t('quota_management.forecast_now')
+                      : new Date(ms).toLocaleTimeString(resolveLocale(i18n.language), {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hourCycle: 'h23',
+                        })}
+                  </text>
+                </g>
+              );
+            })}
+          {!outlook &&
+            yTicks.map((value, index) => (
+              <g key={index}>
+                <line
+                  className={index === 0 ? styles.baseLine : styles.gridLine}
+                  x1={PAD.left}
+                  x2={width - PAD.right}
+                  y1={y(value)}
+                  y2={y(value)}
+                />
+                <text
+                  className={styles.axisLabel}
+                  x={PAD.left - 8}
+                  y={y(value)}
+                  textAnchor="end"
+                  dy="0.35em"
+                >
+                  {formatValue(value)}
+                </text>
+              </g>
+            ))}
+          {!outlook &&
+            timeTicks(startMs, endMs).map(({ ms, step }) => (
               <text
+                key={ms}
                 className={styles.axisLabel}
-                x={PAD.left - 8}
-                y={y(value)}
-                textAnchor="end"
-                dy="0.35em"
+                x={x(ms)}
+                y={height - 5}
+                textAnchor="middle"
               >
-                {formatValue(value)}
+                {tickLabel(ms, step)}
               </text>
-            </g>
-          ))}
-          {timeTicks(startMs, endMs).map(({ ms, step }) => (
-            <text
-              key={ms}
-              className={styles.axisLabel}
-              x={x(ms)}
-              y={height - 5}
-              textAnchor="middle"
-            >
-              {tickLabel(ms, step)}
-            </text>
-          ))}
+            ))}
 
           {historySegments.map((segment) =>
             // A lone reading (one measured bucket, or one point between gaps)
@@ -229,7 +273,42 @@ export function QuotaForecastChart(props: QuotaForecastChartProps) {
           {projected.length > 1 && (
             <>
               <path d={areaPath(projected)} fill={`url(#${gradientId})`} opacity={0.65} />
-              <path d={linePath(projected)} className={styles.projectionLine} />
+              <path
+                d={linePath(projected)}
+                className={outlook ? styles.historyLine : styles.projectionLine}
+              />
+              {outlook && (
+                <circle
+                  cx={x(endMs)}
+                  cy={y(projected[projected.length - 1].v)}
+                  r={3.5}
+                  fill={accent}
+                />
+              )}
+              {steps.map((point) => (
+                <circle
+                  key={point.t}
+                  cx={x(point.t)}
+                  cy={y(point.v)}
+                  r={4}
+                  stroke="var(--floating-surface)"
+                  strokeWidth={1.5}
+                  fill={accent}
+                />
+              ))}
+              {labels.map((point) => (
+                <text
+                  key={point.t}
+                  x={x(point.t)}
+                  y={y(point.v) - 9}
+                  textAnchor="middle"
+                  fontSize={12}
+                  fontWeight={600}
+                  fill="var(--success-badge-text)"
+                >
+                  {formatValue(point.v)}
+                </text>
+              ))}
             </>
           )}
 
@@ -282,15 +361,19 @@ export function QuotaForecastChart(props: QuotaForecastChartProps) {
             </g>
           ))}
 
-          <line className={styles.nowLine} x1={nowX} x2={nowX} y1={PAD.top} y2={baseline} />
-          <text
-            className={styles.nowLabel}
-            x={nowAtEdge ? nowX - 6 : nowX + 6}
-            y={PAD.top + 10}
-            textAnchor={nowAtEdge ? 'end' : 'start'}
-          >
-            {t('quota_management.forecast_now')}
-          </text>
+          {!outlook && (
+            <>
+              <line className={styles.nowLine} x1={nowX} x2={nowX} y1={PAD.top} y2={baseline} />
+              <text
+                className={styles.nowLabel}
+                x={nowAtEdge ? nowX - 6 : nowX + 6}
+                y={PAD.top + 10}
+                textAnchor={nowAtEdge ? 'end' : 'start'}
+              >
+                {t('quota_management.forecast_now')}
+              </text>
+            </>
+          )}
 
           {hoverMs !== null && hoverValue !== null && (
             <g className={styles.hover} pointerEvents="none">
