@@ -1,11 +1,10 @@
-import { useId, useMemo, useState, type CSSProperties } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/Button';
 import { IconChevronDown, IconRefreshCw } from '@/components/ui/icons';
 import { getTypeLabel } from '@/features/authFiles/constants';
 import type { ResolvedTheme } from '@/types';
 import { getQuotaDisplayName } from '@/utils/quota/identity';
-import { HOUR_MS } from '@/utils/time/durations';
 import {
   formatCompactDuration,
   formatDateTime,
@@ -15,14 +14,14 @@ import {
   stripCredentialExtension,
 } from '../display';
 import {
-  buildProviderOutlooks,
-  compareUrgency,
-  OUTLOOK_HOURS,
-  type OutlookAccount,
-  type OutlookWindow,
-  type ProviderOutlook,
-} from '../forecast/providerOutlook';
-import { NEAR_SHARE, timelineTicks, timelineX } from '../forecast/timelineScale';
+  balanceVerdict,
+  compareProviders,
+  providerBalance,
+  type AccountBalance,
+  type BalanceVerdict,
+  type ProviderBalance,
+} from '../forecast/balance';
+import { buildProviderOutlooks, type OutlookWindow } from '../forecast/providerOutlook';
 import type { SnapshotsFor } from '../hooks/useQuotaHistory';
 import type { QuotaFileEntry } from '../logic';
 import { meterLabel } from '../forecast/quotaMeters';
@@ -31,7 +30,6 @@ import type { QuotaCardState } from '../providers';
 import { usePrivacyRevealed } from '../privacy';
 import { PrivateValue } from './PrivateValue';
 import { ProviderIcon } from './ProviderIcon';
-import { QuotaForecastChart } from './QuotaForecastChart';
 import styles from './ProviderOverview.module.scss';
 
 interface OverviewProps {
@@ -47,181 +45,52 @@ interface OverviewProps {
 
 type Time = (ms: number) => string;
 
-interface Scale {
-  nowMs: number;
-  x: (ms: number) => number;
-  ticks: ReturnType<typeof timelineTicks>;
-  time: Time;
-}
-
-const clamp = (value: number) => Math.max(0, Math.min(100, value));
-const pos = (left: number, width?: number): CSSProperties =>
-  width === undefined ? { left: left + '%' } : { left: left + '%', width: width + '%' };
-
-function Bar({ remaining, label }: { remaining: number; label: string }) {
-  const text = label + ' · ' + formatPercent(remaining);
-  return (
-    <span className={styles.track} role="img" aria-label={text} title={text}>
-      <span className={styles.fill} style={{ width: remaining + '%' }} />
-    </span>
-  );
-}
-
-/** Faint grid lines shared by the axis and every lane. */
-function Grid({ scale }: { scale: Scale }) {
-  return (
-    <>
-      {scale.ticks.near.map((t) => (
-        <i key={t} className={styles.tick} style={pos(scale.x(t))} />
-      ))}
-      <i className={styles.split} style={pos(NEAR_SHARE * 100)} />
-      {scale.ticks.days.map((t) => (
-        <i key={t} className={styles.day} style={pos(scale.x(t))} />
-      ))}
-    </>
-  );
-}
-
-function Axis({ scale }: { scale: Scale }) {
-  const { t, i18n } = useTranslation();
-  const weekday = new Intl.DateTimeFormat(resolveLocale(i18n.language), { weekday: 'short' });
-  return (
-    <span className={styles.axis} aria-hidden="true">
-      <Grid scale={scale} />
-      <span className={styles.label} style={pos(0)}>
-        {t('quota_management.pool_now_axis')}
-      </span>
-      {scale.ticks.near.map((ms, i) => (
-        <span
-          key={ms}
-          className={styles.label}
-          data-center
-          data-close={scale.x(ms) < 14 || undefined}
-          data-odd={i % 2 === 1 || undefined}
-          style={pos(scale.x(ms))}
-        >
-          {scale.time(ms)}
-        </span>
-      ))}
-      <span className={styles.label} data-later style={pos(NEAR_SHARE * 100)}>
-        {t('quota_management.pool_later')}
-      </span>
-      {scale.ticks.days.map((ms) => (
-        <span key={ms} className={styles.label} data-weekday style={pos(scale.x(ms))}>
-          {weekday.format(ms)}
-        </span>
-      ))}
-    </span>
-  );
-}
+const capped = (value: number) => Math.max(0, Math.min(100, value));
 
 /**
- * One account across time. The solid shape is the short window: its height
- * is what is left now, and it slopes at the current pace until the reset.
- * The faint band behind it is the weekly allowance, which caps the short one.
+ * One bar per account around a centre line. Left: what expires unused at the
+ * reset (use more). Right: what the current pace still needs (save).
  */
-function Lane({
-  account: a,
-  scale,
-  top,
-  label,
-}: {
-  account: OutlookAccount;
-  scale: Scale;
-  top: boolean;
-  label: string;
-}) {
-  const { t } = useTranslation();
-  const { x, time } = scale;
-  const fallback = a.other.find((m) => m.primary) ?? a.other[0];
-  const main = a.session ?? a.weekly;
-  const band = a.session ? a.weekly : null;
-  const windows = [a.session, a.weekly].filter((w): w is OutlookWindow => w !== null);
-  // An exhausted account is usable again once its last empty window refills.
-  const usableAt = a.empty
-    ? Math.max(
-        ...windows
-          .filter((w) => w.reading.remaining <= 0)
-          .map((w) => w.reading.resetAtMs ?? Infinity)
-      )
-    : null;
-  const blocked = !a.ready && windows.length > 0;
-
-  let shape = null;
-  let gap = null;
-  let refill: number | null = null;
-  if (blocked) {
-    const end = usableAt !== null && Number.isFinite(usableAt) ? x(usableAt) : 100;
-    shape = <span className={styles.blocked} style={pos(0, end)} />;
-    if (end < 100) refill = end;
-  } else if (main) {
-    const { reading, burn } = main;
-    const end = reading.resetAtMs ? x(reading.resetAtMs) : 100;
-    const start = 100 - clamp(Math.max(reading.remaining, 4));
-    let clip = `polygon(0 ${start}%, 100% ${start}%, 100% 100%, 0 100%)`;
-    if (burn.outcome === 'lasts' && burn.unusedAtReset !== null) {
-      const finish = 100 - clamp(burn.unusedAtReset);
-      clip = `polygon(0 ${start}%, 100% ${finish}%, 100% 100%, 0 100%)`;
-    } else if (burn.outcome === 'runs_out' && burn.runsOutAtMs && end > 0) {
-      const out = x(burn.runsOutAtMs);
-      clip = `polygon(0 ${start}%, ${(out / end) * 100}% 100%, 0 100%)`;
-      gap = <span className={styles.dry} style={pos(out, end - out)} />;
-    }
-    shape = (
-      <span
-        className={styles.shape}
-        data-top={top || undefined}
-        style={{ ...pos(0, end), clipPath: clip }}
-      />
-    );
-    if (reading.resetAtMs) refill = end;
-  } else if (fallback) {
-    const end = fallback.resetAtMs ? x(fallback.resetAtMs) : 100;
-    shape = (
-      <span
-        className={styles.shape}
-        style={{ ...pos(0, end), height: clamp(Math.max(fallback.remaining, 4)) + '%' }}
-      />
-    );
-    if (fallback.resetAtMs) refill = end;
-  }
-  const weeklyReset = band?.reading.resetAtMs ?? null;
+function BalanceBar({ balance: b, label }: { balance: AccountBalance; label: string }) {
+  const width = capped(b.amount) + '%';
   return (
-    <span className={styles.lane} role="img" aria-label={label} title={label}>
-      <Grid scale={scale} />
-      {band && (
-        <span
-          className={styles.band}
-          style={{
-            ...pos(0, weeklyReset ? x(weeklyReset) : 100),
-            height: clamp(band.reading.remaining) + '%',
-          }}
-        />
-      )}
-      {shape}
-      {gap}
-      {refill !== null && <i className={styles.refill} style={pos(refill)} />}
-      {weeklyReset && <i className={styles.weeklyReset} style={pos(x(weeklyReset))} />}
-      {blocked && usableAt !== null && Number.isFinite(usableAt) && (
-        <small
-          className={styles.usable}
-          data-flip={x(usableAt) > 78 || undefined}
-          style={pos(x(usableAt))}
-        >
-          {t('quota_management.pool_usable', { time: time(usableAt) })}
-        </small>
-      )}
-      {top && main?.burn.unusedAtReset != null && main.reading.resetAtMs && (
-        <small
-          className={styles.waste}
-          data-flip={x(main.reading.resetAtMs) > 78 || undefined}
-          style={pos(x(main.reading.resetAtMs))}
-        >
-          {formatPercent(main.burn.unusedAtReset)}
-        </small>
-      )}
+    <span className={styles.balance} role="img" aria-label={label} title={label}>
+      <span className={styles.more}>{b.kind === 'waste' && <i style={{ width }} />}</span>
+      <span className={styles.save}>
+        {b.kind === 'short' && <i style={{ width }} data-over={b.amount > 100 || undefined} />}
+      </span>
     </span>
   );
+}
+
+/** The two lines beside a bar: what happens, and when. */
+function outcomeText(b: AccountBalance, t: ReturnType<typeof useTranslation>['t'], time: Time) {
+  const reset = b.resetAtMs ? t('quota_management.balance_reset', { time: time(b.resetAtMs) }) : '';
+  switch (b.kind) {
+    case 'waste':
+      return [t('quota_management.balance_waste', { amount: formatPercent(b.amount) }), reset];
+    case 'short':
+      return [
+        t('quota_management.balance_dry', { time: time(b.runsOutAtMs!) }),
+        b.resetAtMs ? t('quota_management.balance_reset_late', { time: time(b.resetAtMs) }) : '',
+      ];
+    case 'ok':
+      return [t('quota_management.balance_ok'), reset];
+    case 'empty':
+      return [
+        t('quota_management.balance_empty'),
+        b.usableAtMs
+          ? t('quota_management.balance_full_at', { time: time(b.usableAtMs) })
+          : t('quota_management.balance_blocked'),
+      ];
+    default:
+      return [
+        b.remaining !== null
+          ? t('quota_management.balance_left', { percent: formatPercent(b.remaining) })
+          : '',
+        t('quota_management.balance_pace_unknown'),
+      ];
+  }
 }
 
 function WindowDetails({
@@ -274,72 +143,52 @@ function WindowDetails({
 }
 
 interface AccountProps extends Pick<OverviewProps, 'onRefresh' | 'canRefresh'> {
-  account: OutlookAccount;
-  rowId: string;
+  balance: AccountBalance;
   name: string;
-  top: boolean;
   quota?: QuotaCardState;
-  scale: Scale;
+  nowMs: number;
+  time: Time;
 }
 
-function AccountRow({
-  account: a,
-  rowId,
-  name,
-  top,
-  quota,
-  scale,
-  onRefresh,
-  canRefresh,
-}: AccountProps) {
+function AccountRow({ balance, name, quota, nowMs, time, onRefresh, canRefresh }: AccountProps) {
   const { t, i18n } = useTranslation();
   const revealed = usePrivacyRevealed();
   const [open, setOpen] = useState(false);
+  const a = balance.account;
   const { plan, endsAt } = accountSubscription(t, a.entry, quota);
   const identity = stripCredentialExtension(getQuotaDisplayName(a.entry.file));
   const alias = name + ' ' + a.number;
   const shown = revealed ? identity : alias;
-  const short = t('quota_management.pool_short');
-  const weekly = t('quota_management.pool_weekly');
-  const describe = (w: OutlookWindow | null, label: string) =>
-    w &&
-    label +
-      ' ' +
-      formatPercent(w.reading.remaining) +
-      (w.reading.resetAtMs ? ', ' + scale.time(w.reading.resetAtMs) : '');
-  const laneLabel = [
-    alias,
-    !a.ready && a.empty ? t('quota_management.pace_label_out_now') : null,
-    describe(a.session, short),
-    describe(a.weekly, weekly),
-    a.priority?.burn.unusedAtReset
-      ? t('quota_management.pool_leftover', {
-          unused: formatPercent(a.priority.burn.unusedAtReset),
-        })
+  const [primary, secondary] = outcomeText(balance, t, time);
+  const paused = balance.pausedUntilMs
+    ? t('quota_management.balance_paused', { time: time(balance.pausedUntilMs) })
+    : null;
+  const meta = [
+    balance.remaining !== null && balance.kind !== 'unknown'
+      ? t('quota_management.balance_left', { percent: formatPercent(balance.remaining) })
       : null,
+    plan ? plan + (a.weight !== null && a.weight !== 1 ? ' · ' + a.weight + '×' : '') : null,
   ]
     .filter(Boolean)
     .join(' · ');
+  const label = [alias, primary, secondary, paused].filter(Boolean).join(' · ');
   return (
     <div className={styles.item}>
       <button
-        id={rowId}
         type="button"
         className={styles.row}
-        data-top={top || undefined}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
         <span className={styles.account}>
           <b title={shown}>{shown}</b>
-          {plan && (
-            <small title={plan}>
-              {plan}
-              {a.weight !== null && a.weight !== 1 && ' · ' + a.weight + '×'}
-            </small>
-          )}
+          {meta && <small title={meta}>{meta}</small>}
         </span>
-        <Lane account={a} scale={scale} top={top} label={laneLabel} />
+        <BalanceBar balance={balance} label={label} />
+        <span className={styles.outcome} data-kind={balance.kind}>
+          <b>{primary}</b>
+          <small>{paused ?? secondary}</small>
+        </span>
         <IconChevronDown className={styles.chevron} size={14} aria-hidden="true" />
       </button>
       {open && (
@@ -377,10 +226,20 @@ function AccountRow({
               </div>
             ))}
             {a.session && (
-              <WindowDetails value={a.session} label={short} nowMs={scale.nowMs} ready={a.ready} />
+              <WindowDetails
+                value={a.session}
+                label={t('quota_management.pool_short')}
+                nowMs={nowMs}
+                ready={a.ready}
+              />
             )}
             {a.weekly && (
-              <WindowDetails value={a.weekly} label={weekly} nowMs={scale.nowMs} ready={a.ready} />
+              <WindowDetails
+                value={a.weekly}
+                label={t('quota_management.pool_weekly')}
+                nowMs={nowMs}
+                ready={a.ready}
+              />
             )}
           </div>
         </div>
@@ -389,132 +248,87 @@ function AccountRow({
   );
 }
 
-const hasData = (a: OutlookAccount) => Boolean(a.weekly || a.session || a.other.length);
+const hasData = (b: AccountBalance) =>
+  Boolean(b.account.weekly || b.account.session || b.account.other.length);
+
+function Axis() {
+  const { t } = useTranslation();
+  return (
+    <div className={styles.axisRow} aria-hidden="true">
+      <span />
+      <span className={styles.axis}>
+        <span data-side="more">
+          <span data-long>{t('quota_management.balance_axis_more')}</span>
+          <span data-short>{t('quota_management.balance_axis_more_short')}</span>
+        </span>
+        <span data-side="save">
+          <span data-long>{t('quota_management.balance_axis_save')}</span>
+          <span data-short>{t('quota_management.balance_axis_save_short')}</span>
+        </span>
+      </span>
+    </div>
+  );
+}
+
+function providerStatus(p: ProviderBalance, t: ReturnType<typeof useTranslation>['t']) {
+  if (p.waste >= 1) {
+    return {
+      kind: 'waste',
+      text: t('quota_management.balance_provider_waste', { amount: formatPercent(p.waste) }),
+    };
+  }
+  if (p.short) {
+    return {
+      kind: 'short',
+      text: t('quota_management.balance_provider_short', { count: p.short }),
+    };
+  }
+  if (p.accounts.some((b) => b.kind === 'ok')) {
+    return { kind: 'ok', text: t('quota_management.balance_provider_ok') };
+  }
+  return null;
+}
 
 function ProviderGroup({
   id,
-  provider,
+  balance,
   context,
-  scale,
-  rowId,
+  time,
+  axis,
 }: {
   id: string;
-  provider: ProviderOutlook;
+  balance: ProviderBalance;
   context: OverviewProps;
-  scale: Scale;
-  rowId: (account: OutlookAccount) => string;
+  time: Time;
+  axis: boolean;
 }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
-  const { pool, window } = provider;
-  const accounts = provider.accounts.filter(hasData);
+  const { provider } = balance;
   const name = getTypeLabel(t, provider.name);
   const { nowMs, resolvedTheme, quotaFor, canRefresh, onRefresh } = context;
-  const { time } = scale;
-  const label = t(
-    window === 'weekly' ? 'quota_management.pool_weekly' : 'quota_management.pool_short'
-  );
-  const forecast = pool?.forecast;
-  const next = forecast?.next;
-  const reset = pool?.reset;
-  const title = (
-    <span className={styles.brand}>
-      <ProviderIcon provider={provider.name} resolvedTheme={resolvedTheme} />
-      <b>{name}</b>
-    </span>
-  );
+  const status = providerStatus(balance, t);
   return (
     <section id={id} tabIndex={-1} className={styles.group} aria-label={name}>
-      {pool ? (
-        <button
-          type="button"
-          className={styles.providers}
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {title}
-          <span className={styles.summary}>
-            <span className={styles.caption}>
-              {label}
-              {pool.count !== provider.accounts.length &&
-                ' · ' + pool.count + '/' + provider.accounts.length}
-            </span>
-            <b>{formatPercent(pool.remaining)}</b>
-            <Bar remaining={pool.remaining} label={name + ' · ' + label} />
+      <div className={styles.head}>
+        <span className={styles.brand}>
+          <ProviderIcon provider={provider.name} resolvedTheme={resolvedTheme} />
+          <b>{name}</b>
+        </span>
+        {status && (
+          <span className={styles.status} data-kind={status.kind}>
+            {status.text}
           </span>
-          {reset && (
-            <span className={styles.next}>
-              <small>{t('quota_management.pace_label_next_reset')}</small>
-              <span>
-                {time(reset.time)}{' '}
-                {next && (
-                  <b className={next.percent < pool.remaining ? styles.decrease : undefined}>
-                    {next.percent >= pool.remaining ? '↗' : '↘'} {formatPercent(next.percent)}
-                  </b>
-                )}
-              </span>
-            </span>
-          )}
-          <IconChevronDown size={16} aria-hidden="true" className={styles.chevron} />
-        </button>
-      ) : (
-        <div className={styles.unreported}>{title}</div>
-      )}
-      {expanded && pool && (
-        <div className={styles.chart}>
-          <div className={styles.detailsHead}>
-            <b>{t('quota_management.forecast_title')}</b>
-            {forecast && (
-              <span>
-                {time(nowMs + 2 * HOUR_MS)} · {formatPercent(forecast.two)} &nbsp;{' '}
-                {time(nowMs + 8 * HOUR_MS)} · {formatPercent(forecast.eight)}
-              </span>
-            )}
-          </div>
-          {forecast ? (
-            <QuotaForecastChart
-              height={145}
-              outlook
-              startMs={nowMs}
-              endMs={nowMs + OUTLOOK_HOURS * HOUR_MS}
-              nowMs={nowMs}
-              yMax={100}
-              history={[]}
-              projection={forecast.points}
-              accent="var(--success-color)"
-              label={name + ' · ' + label + ' · ' + t('quota_management.forecast_title')}
-              formatValue={formatPercent}
-            />
-          ) : (
-            <small>{t('quota_management.forecast_empty')}</small>
-          )}
-          {reset && (
-            <small>
-              {t('quota_management.pace_label_next_reset')} · {time(reset.time)} ·{' '}
-              {reset.accounts.map((a) => name + ' ' + a.number).join(', ')}
-            </small>
-          )}
-          <small>
-            {t('quota_management.pool_available', {
-              ready: provider.accounts.filter((a) => a.ready).length,
-              total: provider.accounts.length,
-            })}
-          </small>
-        </div>
-      )}
-      <div className={styles.axisRow}>
-        <span>{t('quota_management.pool_account')}</span>
-        <Axis scale={scale} />
+        )}
       </div>
-      {accounts.map((account) => (
+      {axis && <Axis />}
+      {balance.accounts.filter(hasData).map((b) => (
         <AccountRow
-          key={account.id}
-          rowId={rowId(account)}
-          account={account}
+          key={b.account.id}
+          balance={b}
           name={name}
-          top={provider.recommended === account}
-          quota={quotaFor(account.entry)}
-          scale={scale}
+          quota={quotaFor(b.account.entry)}
+          nowMs={nowMs}
+          time={time}
           canRefresh={canRefresh}
           onRefresh={onRefresh}
         />
@@ -523,77 +337,45 @@ function ProviderGroup({
   );
 }
 
-/** The one thing to act on: per provider, the account that would waste the most soonest. */
-function UseNow({
-  items,
-  scale,
-  resolvedTheme,
-  rowId,
-}: {
-  items: { provider: ProviderOutlook; account: OutlookAccount }[];
-  scale: Scale;
-  resolvedTheme: ResolvedTheme;
-  rowId: (account: OutlookAccount) => string;
-}) {
+/** The one line to act on: which provider to move work to, or where to hold back. */
+function Verdict({ verdict, time }: { verdict: BalanceVerdict; time: Time }) {
   const { t } = useTranslation();
-  if (!items.length) {
-    return <p className={styles.calm}>{t('quota_management.pool_now_none')}</p>;
+  if (verdict.kind === 'calm') {
+    return <p className={styles.verdict}>{t('quota_management.balance_calm')}</p>;
   }
-  return (
-    <section className={styles.now} aria-label={t('quota_management.pool_now_title')}>
-      <h3>{t('quota_management.pool_now_title')}</h3>
-      <ul>
-        {items.map(({ provider, account }) => {
-          const w = account.priority!;
-          const alias = getTypeLabel(t, provider.name) + ' ' + account.number;
-          return (
-            <li key={account.id}>
-              <button
-                type="button"
-                onClick={() => {
-                  const row = document.getElementById(rowId(account));
-                  row?.scrollIntoView({ block: 'center' });
-                  row?.focus({ preventScroll: true });
-                }}
-              >
-                <ProviderIcon provider={provider.name} size="sm" resolvedTheme={resolvedTheme} />
-                <b>{alias}</b>
-                <span>
-                  {t('quota_management.pool_now_item', {
-                    unused: formatPercent(w.burn.unusedAtReset ?? 0),
-                    time: scale.time(w.reading.resetAtMs!),
-                  })}
-                </span>
-              </button>
-            </li>
-          );
+  const provider = getTypeLabel(t, verdict.target.provider.name);
+  const alias = (b: AccountBalance) => provider + ' ' + b.account.number;
+  if (verdict.kind === 'save') {
+    const b = verdict.account;
+    return (
+      <p className={styles.verdict}>
+        <b>{t('quota_management.balance_save', { provider })}</b>{' '}
+        {t('quota_management.balance_save_detail', {
+          account: alias(b),
+          time: time(b.runsOutAtMs!),
+          reset: b.resetAtMs ? time(b.resetAtMs) : '–',
         })}
-      </ul>
-    </section>
-  );
-}
-
-function Legend() {
-  const { t } = useTranslation();
+      </p>
+    );
+  }
+  const { waste, wasteUntilMs, firstWaste } = verdict.target;
+  const first = firstWaste!;
+  const single = first.resetAtMs === wasteUntilMs;
   return (
-    <div className={styles.legend}>
-      <span>
-        <i className={styles.keyShape} />
-        {t('quota_management.pool_short')}
-      </span>
-      <span>
-        <i className={styles.keyBand} />
-        {t('quota_management.pool_weekly')}
-      </span>
-      <span>
-        <i className={styles.keyBlocked} />
-        {t('quota_management.pace_label_out_now')}
-      </span>
-      <span>
-        <i className={styles.keyRefill} />
-        {t('quota_management.pool_refill')}
-      </span>
-    </div>
+    <p className={styles.verdict}>
+      <b>{t('quota_management.balance_shift', { provider })}</b>{' '}
+      {single
+        ? t('quota_management.balance_shift_one', {
+            amount: formatPercent(waste),
+            time: first.resetAtMs ? time(first.resetAtMs) : '–',
+          })
+        : t('quota_management.balance_shift_detail', {
+            amount: formatPercent(waste),
+            until: time(wasteUntilMs!),
+            account: alias(first),
+            first: time(first.resetAtMs!),
+          })}
+    </p>
   );
 }
 
@@ -602,14 +384,12 @@ export function ProviderOverview(props: OverviewProps) {
   const { entries, quotaFor, snapshotsFor, nowMs, lookbackMs, canRefresh, onRefresh } = props;
   const providers = useMemo(
     () =>
-      buildProviderOutlooks(entries, quotaFor, snapshotsFor, nowMs, lookbackMs).sort(
-        (a, b) =>
-          Number(b.type === 'codex') - Number(a.type === 'codex') ||
-          b.accounts.length - a.accounts.length
-      ),
+      buildProviderOutlooks(entries, quotaFor, snapshotsFor, nowMs, lookbackMs)
+        .map((p) => providerBalance(p, nowMs))
+        .sort(compareProviders),
     [entries, quotaFor, snapshotsFor, nowMs, lookbackMs]
   );
-  const scale = useMemo<Scale>(() => {
+  const time = useMemo<Time>(() => {
     const locale = resolveLocale(i18n.language);
     const options: Intl.DateTimeFormatOptions = {
       hour: '2-digit',
@@ -619,38 +399,23 @@ export function ProviderOverview(props: OverviewProps) {
     const clock = new Intl.DateTimeFormat(locale, options);
     const day = new Intl.DateTimeFormat(locale, { ...options, weekday: 'short' });
     const today = new Date(nowMs).toDateString();
-    return {
-      nowMs,
-      x: (ms: number) => timelineX(ms, nowMs),
-      ticks: timelineTicks(nowMs),
-      time: (ms: number) => (new Date(ms).toDateString() === today ? clock : day).format(ms),
-    };
+    return (ms: number) => (new Date(ms).toDateString() === today ? clock : day).format(ms);
   }, [nowMs, i18n.language]);
   const prefix = useId();
   if (!providers.length) return null;
-  const rowIds = new Map<OutlookAccount, string>();
-  providers.forEach((p, i) =>
-    p.accounts.forEach((a, j) => rowIds.set(a, `${prefix}-row-${i}-${j}`))
-  );
-  const rowId = (a: OutlookAccount) => rowIds.get(a)!;
-  const urgent = providers
-    .flatMap((provider) =>
-      provider.recommended ? [{ provider, account: provider.recommended }] : []
-    )
-    .sort((a, b) => compareUrgency(a.account.priority!, b.account.priority!));
   const charted = providers.filter((p) => p.accounts.some(hasData));
   const silent = providers.flatMap((p) =>
-    p.accounts.filter((a) => !hasData(a)).map((a) => ({ provider: p, account: a }))
+    p.accounts.filter((b) => !hasData(b)).map((b) => ({ provider: p.provider, account: b.account }))
   );
   const groupId = (i: number) => prefix + '-provider-' + i;
   return (
     <section className={styles.overview} aria-label={t('quota_management.glance_label')}>
-      <UseNow items={urgent} scale={scale} resolvedTheme={props.resolvedTheme} rowId={rowId} />
+      {charted.length > 0 && <Verdict verdict={balanceVerdict(charted)} time={time} />}
       {entries.length > 8 && charted.length > 1 && (
         <nav className={styles.jumps} aria-label={t('quota_management.pool_provider')}>
           {charted.map((p, i) => (
             <button
-              key={p.key}
+              key={p.provider.key}
               type="button"
               aria-controls={groupId(i)}
               onClick={() => {
@@ -659,22 +424,25 @@ export function ProviderOverview(props: OverviewProps) {
                 target?.scrollIntoView({ block: 'start' });
               }}
             >
-              <ProviderIcon provider={p.name} size="sm" resolvedTheme={props.resolvedTheme} />
-              {getTypeLabel(t, p.name)}
+              <ProviderIcon
+                provider={p.provider.name}
+                size="sm"
+                resolvedTheme={props.resolvedTheme}
+              />
+              {getTypeLabel(t, p.provider.name)}
             </button>
           ))}
         </nav>
       )}
-      <Legend />
       <div className={styles.layout}>
-        {charted.map((provider, i) => (
+        {charted.map((p, i) => (
           <ProviderGroup
-            key={provider.key}
-            provider={provider}
+            key={p.provider.key}
+            balance={p}
             id={groupId(i)}
             context={props}
-            scale={scale}
-            rowId={rowId}
+            time={time}
+            axis={i === 0}
           />
         ))}
       </div>
@@ -703,7 +471,7 @@ export function ProviderOverview(props: OverviewProps) {
           })}
         </div>
       )}
-      <small className={styles.note}>{t('quota_management.pool_note')}</small>
+      <small className={styles.note}>{t('quota_management.balance_note')}</small>
     </section>
   );
 }
